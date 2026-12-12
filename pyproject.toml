@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "umcc-kit"
-version = "0.1.0"
-description = "Modular sensory projector auditing (mmproj-audit) and zero-joint-training Materialization runtime (UMCC SensorBus) for frozen local LLMs."
+version = "0.2.0"
+description = "Modular sensory projector auditing (mmproj-audit), ZILA non-interference regularizers (U-SAK / L2-SP), and zero-joint-training Materialization runtime (UMCC SensorBus) for frozen local LLMs."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }

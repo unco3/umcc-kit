@@ -12,18 +12,20 @@ Complete Reproducible End-to-End Demo for `umcc_kit`:
 
 from __future__ import annotations
 
+import argparse
 import json
 import math
 import random
 import time
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 import torch
 from transformers import CLIPImageProcessor, CLIPVisionModel, WhisperFeatureExtractor, WhisperModel
 
 from umcc_kit.audit import format_audit_markdown, run_plugin_audit
 from umcc_kit.projectors import BOSProtectedLayer0MLP, CachedBOSKVMMProj, PluginSpec
+from umcc_kit.regularizers import get_chat_bos_id, load_unlabeled_anchors, usak_prefix_kl_loss
 from umcc_kit.sensorbus import (
     UMCCSensorBus,
     VIB_CLASSES,
@@ -48,12 +50,13 @@ from umcc_kit.synthetic import (
 def _train_plugin(
     llm, tokenizer, proj_type: str, in_dim: int, items: List[Dict], feats: torch.Tensor,
     prompt_prefix: str, epochs: int = 8, batch_size: int = 16, lr: float = 1e-3, seed: int = 42,
+    self_anchor_kl: float = 0.0, anchor_seqs: Optional[List[torch.Tensor]] = None, anchor_bs: int = 4,
 ):
     torch.manual_seed(seed); random.seed(seed)
     rng = random.Random(seed)
     dtype = torch.bfloat16
     cfg = llm.config
-    bos_id = tokenizer.encode("<|im_start|>", add_special_tokens=False)[0]
+    bos_id = get_chat_bos_id(tokenizer)
     pad_id, eos_id = tokenizer.pad_token_id, tokenizer.eos_token_id
 
     if proj_type == "layer0":
@@ -110,6 +113,12 @@ def _train_plugin(
                 pos = torch.arange(1 + M, 1 + M + ml, device="cuda").unsqueeze(0).expand(B, -1)
                 cpos = torch.arange(1 + M, 1 + M + ml, device="cuda")
                 loss = llm(input_ids=r_ids, attention_mask=fm, position_ids=pos, past_key_values=cache, cache_position=cpos, labels=lbl, use_cache=True).loss
+            if self_anchor_kl > 0.0 and anchor_seqs:
+                a_batch = rng.sample(anchor_seqs, min(anchor_bs, len(anchor_seqs)))
+                min_l = min(len(x) for x in a_batch)
+                a_full = torch.stack([x[:min_l] for x in a_batch], dim=0).to("cuda")
+                a_idx = rng.sample(range(n), a_full.shape[0])
+                loss = loss + usak_prefix_kl_loss(llm, proj, proj_type, a_full, feats[a_idx], kl_lambda=self_anchor_kl)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(proj.parameters(), 1.0)
             opt.step(); sched.step()
@@ -117,6 +126,15 @@ def _train_plugin(
 
 
 def main():
+    parser = argparse.ArgumentParser(description="UMCC Kit end-to-end training, audit, and SensorBus demo.")
+    parser.add_argument(
+        "--self-anchor-kl",
+        type=float,
+        default=0.0,
+        help="ZILA U-SAK lambda for KV-mmproj training (e.g. 2.0 eliminates Forward Interference with zero labeled replay).",
+    )
+    args = parser.parse_args()
+
     t0 = time.perf_counter()
     plug_root = Path("plugins")
     out_root = Path("results")
@@ -124,6 +142,7 @@ def main():
     backbone = "Qwen/Qwen2.5-7B-Instruct"
 
     bus = UMCCSensorBus(backbone, dtype=torch.bfloat16)
+    anchor_seqs = load_unlabeled_anchors(bus.tokenizer, n_passages=256, max_len=48) if args.self_anchor_kl > 0.0 else None
 
     # 1. Vision plugins (Layer-0 & KV-mmproj contrast)
     c_proc = CLIPImageProcessor.from_pretrained("openai/clip-vit-large-patch14")
@@ -147,15 +166,20 @@ def main():
             domain_vocab=COLOR_NAMES + SHAPES,
         ).save(vis_l0_dir, sd)
 
-    vis_kv_dir = plug_root / "vision_clip_k4_kv"
+    vis_kv_name = "vision_clip_k4_kv_usak" if args.self_anchor_kl > 0.0 else "vision_clip_k4_kv"
+    vis_kv_dir = plug_root / vis_kv_name
     if not (vis_kv_dir / "weights.pt").exists():
-        print("[Train] Training vision_clip_k4_kv (contrast baseline)...", flush=True)
+        print(f"[Train] Training {vis_kv_name} (self_anchor_kl={args.self_anchor_kl})...", flush=True)
         if vis_tr_f is None:
             vis_tr_f = extract_clip_k4(c_vis, c_proc, [x["image"] for x in vis_tr])
-        sd = _train_plugin(bus.llm, bus.tokenizer, "kv", 1024, vis_tr, vis_tr_f, "Using the image provided, answer the question.")
+        sd = _train_plugin(
+            bus.llm, bus.tokenizer, "kv", 1024, vis_tr, vis_tr_f,
+            "Using the image provided, answer the question.",
+            self_anchor_kl=args.self_anchor_kl, anchor_seqs=anchor_seqs,
+        )
         PluginSpec(
-            name="vision_clip_k4_kv", modality="vision",
-            description="Optical camera (CLIP ViT-L/14 2x2 grid, KV-mmproj contrast).",
+            name=vis_kv_name, modality="vision",
+            description=f"Optical camera (CLIP ViT-L/14 2x2 grid, KV-mmproj, U-SAK={args.self_anchor_kl}).",
             backbone_id=backbone, encoder_id="openai/clip-vit-large-patch14",
             projector_type="kv", in_dim=1024, num_slots=4, rank=64,
             prompt_prefix="Using the image provided, answer the question.",
