@@ -1,0 +1,116 @@
+{
+  "elapsed_sec": 170.5,
+  "vibration_training": {
+    "plugin_dir": "plugins/vibration_1d_k4_layer0",
+    "best_val_nll": 0.0101,
+    "elapsed_sec": 128.1
+  },
+  "scenario_a_emergency": {
+    "mode": "autonomous",
+    "attached_sensors": [
+      "vision",
+      "audio",
+      "vibration"
+    ],
+    "exact_keys_guarded": [
+      "Facility Asset Record: Turbine Unit TURB-4092 (UUID: f47ac10b-58cc-4372-a567-0e02b2c3d479) is governed by ISO-20816-3."
+    ],
+    "probe_plan": {
+      "vibration": [
+        "What mechanical condition is detected in the vibration sensor? (normal, bearing wear, rotor imbalance, or cavitation)"
+      ],
+      "audio": [
+        "What sound occurred first in the audio? (alarm, bell, drum, or bird)",
+        "What sound occurred second in the audio? (alarm, bell, drum, or bird)"
+      ],
+      "vision": [
+        "What color is the object on the right?"
+      ]
+    },
+    "materialized_facts": {
+      "vibration": [
+        {
+          "probe": "What mechanical condition is detected in the vibration sensor? (normal, bearing wear, rotor imbalance, or cavitation)",
+          "observation": "bearing wear"
+        }
+      ],
+      "audio": [
+        {
+          "probe": "What sound occurred first in the audio? (alarm, bell, drum, or bird)",
+          "observation": "alarm"
+        },
+        {
+          "probe": "What sound occurred second in the audio? (alarm, bell, drum, or bird)",
+          "observation": "drum"
+        }
+      ],
+      "vision": [
+        {
+          "probe": "What color is the object on the right?",
+          "observation": "blue"
+        }
+      ]
+    },
+    "final_answer": "Based on the sensor observations and the Maintenance SOP, the following action must be taken for Turbine Unit TURB-4092 (UUID: f47ac10b-58cc-4372-a567-0e02b2c3d479):\n\n- **IMMEDIATELY dispatch Level-1 Emergency Shutdown** citing the exact Asset UUID: **f47ac10b-58cc-4372-a567-0e02b2c3d479** and report the color of **Indicator Lamp B (Lubrication Pump)**, which is **blue**.",
+    "latency_ms": {
+      "plan_ms": 1672.6,
+      "materialize_ms": 174.9,
+      "synthesize_ms": 2474.8,
+      "total_ms": 4322.4
+    }
+  },
+  "scenario_b_routine": {
+    "mode": "autonomous",
+    "attached_sensors": [
+      "vision",
+      "audio",
+      "vibration"
+    ],
+    "exact_keys_guarded": [
+      "Facility Asset Record: Turbine Unit TURB-4092 (UUID: f47ac10b-58cc-4372-a567-0e02b2c3d479) is governed by ISO-20816-3."
+    ],
+    "probe_plan": {
+      "vibration": [
+        "What mechanical condition is detected in the vibration sensor? (normal, bearing wear, rotor imbalance, or cavitation)"
+      ],
+      "audio": [
+        "What sound occurred first in the audio? (alarm, bell, drum, or bird)",
+        "What sound occurred second in the audio? (alarm, bell, drum, or bird)"
+      ],
+      "vision": [
+        "What color is the object on the right?"
+      ]
+    },
+    "materialized_facts": {
+      "vibration": [
+        {
+          "probe": "What mechanical condition is detected in the vibration sensor? (normal, bearing wear, rotor imbalance, or cavitation)",
+          "observation": "rotor imbalance"
+        }
+      ],
+      "audio": [
+        {
+          "probe": "What sound occurred first in the audio? (alarm, bell, drum, or bird)",
+          "observation": "bell"
+        },
+        {
+          "probe": "What sound occurred second in the audio? (alarm, bell, drum, or bird)",
+          "observation": "bird"
+        }
+      ],
+      "vision": [
+        {
+          "probe": "What color is the object on the right?",
+          "observation": "yellow"
+        }
+      ]
+    },
+    "final_answer": "Based on the sensor observations and the Maintenance SOP, the following action must be taken for Turbine Unit TURB-4092 (UUID: f47ac10b-58cc-4372-a567-0e02b2c3d479):\n\n- **Schedule Routine Balancing during the next shift** citing the exact Asset UUID: **f47ac10b-58cc-4372-a567-0e02b2c3d479** and report the color of **Indicator Lamp B (Lubrication Pump)**, which is **yellow**.",
+    "latency_ms": {
+      "plan_ms": 1672.9,
+      "materialize_ms": 189.8,
+      "synthesize_ms": 2458.4,
+      "total_ms": 4321.1
+    }
+  }
+}

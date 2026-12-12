@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "umcc-kit"
+version = "0.1.0"
+description = "Modular sensory projector auditing (mmproj-audit) and zero-joint-training Materialization runtime (UMCC SensorBus) for frozen local LLMs."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = [
+    "torch>=2.2.0",
+    "transformers>=4.46.0",
+    "numpy>=1.26.0",
+    "pillow>=10.0.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/unco3/umcc-kit"
+Repository = "https://github.com/unco3/umcc-kit"
+
+[tool.setuptools.packages.find]
+include = ["umcc_kit*"]

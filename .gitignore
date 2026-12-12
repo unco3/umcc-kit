@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.venv/
+venv/
+.pytest_cache/
+
+# Model weights & runtime outputs
+*.pt
+*.pth
+*.bin
+*.safetensors
+*.gguf
+*.log
+plugins/
+
+# OS & editor metadata
+.DS_Store
+._*
+Thumbs.db
