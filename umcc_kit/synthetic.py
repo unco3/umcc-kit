@@ -148,7 +148,7 @@ def make_audio_clip(events: List[Tuple[str, float, float]], total_dur: float = 4
     return np.clip(clip, -1.0, 1.0)
 
 
-def generate_audio_benchmark(n_train: int = 1200, n_test: int = 40, seed: int = 77):
+def generate_audio_benchmark(n_train: int = 1200, n_test: int = 40, n_cf: int = 20, seed: int = 77):
     rng = random.Random(seed)
 
     def make_one(idx: int) -> Dict:
@@ -160,7 +160,19 @@ def generate_audio_benchmark(n_train: int = 1200, n_test: int = 40, seed: int = 
             q, a = "What sound occurred second in the audio? (alarm, bell, drum, or bird)", s2
         return {"audio": clip, "question": q, "answer": a}
 
-    return [make_one(i) for i in range(n_train)], [make_one(n_train + i) for i in range(n_test)]
+    tr = [make_one(i) for i in range(n_train)]
+    te = [make_one(n_train + i) for i in range(n_test)]
+    cf = []
+    for _ in range(n_cf):
+        s1, s2 = rng.sample(SOUNDS, 2)
+        cf.append({
+            "audio_a": make_audio_clip([(s1, 0.1, 1.6), (s2, 2.2, 1.6)], 4.0, rng),
+            "audio_b": make_audio_clip([(s2, 0.1, 1.6), (s1, 2.2, 1.6)], 4.0, rng),
+            "question": "What sound occurred first in the audio? (alarm, bell, drum, or bird)",
+            "answer_a": s1,
+            "answer_b": s2,
+        })
+    return tr, te, cf
 
 
 @torch.no_grad()

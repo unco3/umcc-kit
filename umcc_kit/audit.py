@@ -62,10 +62,11 @@ class AuditResult:
     v3_reverse_int_em: float
     v4_forward_int_em: float
     v4_modality_override_rate: float
-    cf_swap_rate: float
+    cf_swap_rate: Optional[float]
     forward_retention_pct: float
     reverse_retention_pct: float
-    verdict: str                  # "GO" | "CONDITIONAL" | "NO-GO"
+    verdict: str                  # Overall: "GO" | "CONDITIONAL" | "NO-GO"
+    deployment_matrix: Dict[str, str]  # {"standalone", "direct_with_text", "isolated_materialization"}
     diagnosis_notes: List[str]
     v4_failure_samples: List[Dict]
     elapsed_sec: float
@@ -141,7 +142,7 @@ def run_plugin_audit(
     v3 = round(float(np.mean(v3_scores)) * 100, 1)
     v4 = round(float(np.mean(v4_scores)) * 100, 1)
     ov = round(float(np.mean(override_hits)) * 100, 1)
-    cf = round(float(np.mean(cf_scores)) * 100, 1) if cf_scores else 0.0
+    cf: Optional[float] = round(float(np.mean(cf_scores)) * 100, 1) if cf_scores else None
     fwd_ret = round(100.0 * v4 / max(1e-6, v1), 1)
     rev_ret = round(100.0 * v3 / max(1e-6, v2), 1)
 
@@ -150,19 +151,37 @@ def run_plugin_audit(
         notes.append(f"CRITICAL: Severe Forward Interference (Text retention {fwd_ret}%). Do NOT co-deploy with raw text without isolation!")
     if ov >= 20.0:
         notes.append(f"DIAGNOSIS: Modality Override / Echoing detected ({ov}% of text queries hijacked by {spec.modality} vocabulary).")
-    if cf < 70.0 and cf_scores:
+    if cf is None:
+        notes.append("UNVERIFIED: No counterfactual pairs supplied; cannot issue full GO without CF_swap grounding test.")
+    elif cf < 70.0:
         notes.append(f"WARNING: Weak Counterfactual Grounding (CF_swap={cf}%). Projector may rely on priors rather than slot-level structure.")
     if rev_ret < 90.0:
-        notes.append(f"NOTE: Reverse Interference observed (retention {rev_ret}%). Use UMCC Sensory Isolation / Materialization for multi-modal fusion.")
+        notes.append(f"NOTE: Reverse Interference observed (retention {rev_ret}%). Direct co-mixing with text is NOT safe; use UMCC Isolated Materialization.")
 
-    if fwd_ret >= 95.0 and v2 >= 85.0 and (not cf_scores or cf >= 80.0):
+    # Mode-specific deployment verdicts
+    cf_ok = (cf is not None) and (cf >= 80.0)
+    m_standalone = "GO" if (v2 >= 85.0 and cf_ok) else ("CONDITIONAL" if (v2 >= 85.0 and cf is None) else "NO-GO")
+    m_direct_text = "GO" if (v2 >= 85.0 and fwd_ret >= 95.0 and rev_ret >= 90.0 and cf_ok) else "NO-GO"
+    m_isolated_mat = (
+        "GO" if (v2 >= 85.0 and fwd_ret >= 95.0 and cf_ok)
+        else ("CONDITIONAL" if (v2 >= 85.0 and fwd_ret >= 95.0 and cf is None) else "NO-GO")
+    )
+    dep_matrix = {
+        "standalone": m_standalone,
+        "direct_with_text": m_direct_text,
+        "isolated_materialization": m_isolated_mat,
+    }
+
+    if m_direct_text == "GO":
         verdict = "GO"
         if not notes:
-            notes.append("PASS: Safe for Plug-and-Play deployment on frozen LLM.")
-    elif fwd_ret < 85.0 or (cf_scores and cf < 50.0):
-        verdict = "NO-GO"
-    else:
+            notes.append("PASS: Safe for both direct co-deployment and isolated Materialization.")
+    elif m_isolated_mat == "GO":
+        verdict = "GO (Materialization Only)"
+    elif m_isolated_mat == "CONDITIONAL":
         verdict = "CONDITIONAL"
+    else:
+        verdict = "NO-GO"
 
     return AuditResult(
         plugin_name=spec.name,
@@ -179,6 +198,7 @@ def run_plugin_audit(
         forward_retention_pct=fwd_ret,
         reverse_retention_pct=rev_ret,
         verdict=verdict,
+        deployment_matrix=dep_matrix,
         diagnosis_notes=notes,
         v4_failure_samples=fail_samples,
         elapsed_sec=round(time.perf_counter() - t0, 1),
@@ -189,14 +209,16 @@ def format_audit_markdown(results: List[AuditResult]) -> str:
     lines = [
         "# `mmproj-audit` Pre-Deployment Interference & Counterfactual Scorecard",
         "",
-        "| Plugin | Modality | Type | Slots | V2 Standalone | V4 Forward Int (Ret.) | Override Rate | V3 Reverse Int | CF_swap | **Verdict** |",
-        "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
+        "| Plugin | Modality | Type | V2 Standalone | V4 Forward Int | Override | V3 Reverse Int | CF_swap | Direct w/ Text | Isolated Materialization | **Verdict** |",
+        "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
     ]
     for r in results:
+        cf_str = f"{r.cf_swap_rate:.1f}%" if r.cf_swap_rate is not None else "UNVERIFIED"
         lines.append(
-            f"| `{r.plugin_name}` | {r.modality} | `{r.projector_type}` | {r.num_slots} | "
-            f"{r.v2_standalone_em:.1f}% | **{r.v4_forward_int_em:.1f}%** ({r.forward_retention_pct:.1f}%) | "
-            f"{r.v4_modality_override_rate:.1f}% | {r.v3_reverse_int_em:.1f}% | {r.cf_swap_rate:.1f}% | **{r.verdict}** |"
+            f"| `{r.plugin_name}` | {r.modality} | `{r.projector_type}` | "
+            f"{r.v2_standalone_em:.1f}% | **{r.v4_forward_int_em:.1f}%** ({r.forward_retention_pct:.0f}%) | "
+            f"{r.v4_modality_override_rate:.1f}% | {r.v3_reverse_int_em:.1f}% | {cf_str} | "
+            f"{r.deployment_matrix['direct_with_text']} | {r.deployment_matrix['isolated_materialization']} | **{r.verdict}** |"
         )
     lines.append("")
     for r in results:

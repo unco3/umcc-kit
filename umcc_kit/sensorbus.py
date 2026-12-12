@@ -46,14 +46,40 @@ from umcc_kit.projectors import BOSProtectedLayer0MLP, PluginSpec, generate_with
 
 EXACT_KEY_RE = re.compile(
     r"(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
-    r"|\b[A-Z]{2,8}-\d{3,8}\b"
-    r"|\bISO-\d{4,5}(?:-\d+)?\b)"
+    r"|\bISO-\d{4,5}(?:-\d+)?\b"
+    r"|\b[A-Z]{2,8}-\d{3,8}\b)"
 )
 
 
-def extract_exact_key_sentences(text: str) -> List[str]:
-    sents = [s.strip() for s in re.split(r"(?<=[.!?])\n*|(?:\n+)", text.strip()) if s.strip()]
-    return [s for s in sents if EXACT_KEY_RE.search(s)]
+def extract_exact_keys(text: str) -> List[str]:
+    """Extracts unique exact identifiers (UUIDs, asset IDs, ISO codes) deterministically on CPU."""
+    seen = set()
+    keys = []
+    for m in EXACT_KEY_RE.finditer(text):
+        val = m.group(0)
+        if val not in seen:
+            seen.add(val)
+            keys.append(val)
+    return keys
+
+
+def verify_and_guard_exact_keys(answer: str, required_keys: List[str]) -> Tuple[str, Dict]:
+    """
+    Deterministic post-generation Exact-Key Guard:
+    Verifies whether extracted high-entropy keys (UUIDs / IDs) appear verbatim in `answer`.
+    If any key was mutated or dropped by the LLM, deterministically appends a verified Exact-Key Vault footer.
+    """
+    present = [k for k in required_keys if k in answer]
+    missing = [k for k in required_keys if k not in answer]
+    guarded_answer = answer
+    if missing:
+        guarded_answer = answer.rstrip() + "\n\n[Exact-Key Guard Verified IDs]: " + ", ".join(missing)
+    return guarded_answer, {
+        "required_keys": required_keys,
+        "preserved_verbatim": present,
+        "auto_restored": missing,
+        "all_preserved_by_llm": len(missing) == 0,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -256,8 +282,13 @@ class UMCCSensorBus:
         self.bos_id = self.tokenizer.encode("<|im_start|>", add_special_tokens=False)[0]
         self.plugins: Dict[str, Tuple[PluginSpec, nn.Module]] = {}
 
-    def attach_plugin(self, plugin_dir: Path):
+    def attach_plugin(self, plugin_dir: Path, allow_backbone_mismatch: bool = False):
         spec, sd = PluginSpec.load(plugin_dir)
+        if not allow_backbone_mismatch and spec.backbone_id != self.backbone_id:
+            raise ValueError(
+                f"Backbone mismatch for plugin '{spec.name}': expected '{self.backbone_id}', "
+                f"got '{spec.backbone_id}'. Pass allow_backbone_mismatch=True to override."
+            )
         proj = instantiate_projector(spec, self.llm, self.bos_id, device="cuda", dtype=self.dtype)
         proj.load_state_dict({k: v.to(device="cuda", dtype=self.dtype) for k, v in sd.items()})
         proj.eval()
@@ -319,8 +350,16 @@ class UMCCSensorBus:
         t0 = time.perf_counter()
         avail = [m for m in sensor_inputs.keys() if m in self.plugins]
 
-        # Step 0: Exact-Key Guard (<1 ms CPU)
-        exact_keys = extract_exact_key_sentences(sop_context)
+        # Step 0: Active Exact-Key Guard (<1 ms CPU) + Input Tensor Contract Validation
+        exact_keys = extract_exact_keys(sop_context)
+        for mod in avail:
+            spec, _ = self.plugins[mod]
+            feat = sensor_inputs[mod]
+            if feat.dim() != 3 or feat.shape[1] != spec.num_slots or feat.shape[2] != spec.in_dim:
+                raise ValueError(
+                    f"Feature shape mismatch for modality '{mod}' ({spec.name}): "
+                    f"expected (1, {spec.num_slots}, {spec.in_dim}), got {tuple(feat.shape)}"
+                )
 
         # Step 1: Probe Planning
         t_p0 = time.perf_counter()
@@ -360,8 +399,10 @@ class UMCCSensorBus:
             "You are an industrial multimodal diagnostic assistant. Synthesize the isolated sensor observations "
             "with the SOP rules accurately. Preserve exact Asset IDs / UUIDs verbatim. Be concise and actionable."
         )
+        vault_block = f"\nExact-Key Vault (must be cited verbatim if referenced): {', '.join(exact_keys)}\n" if exact_keys else ""
         user_final = (
-            f"Materialized Sensor Observations:\n{obs_block}\n\n"
+            f"Materialized Sensor Observations:\n{obs_block}\n"
+            f"{vault_block}\n"
             f"SOP / Maintenance Context:\n{sop_context}\n\n"
             f"Question: {question}"
         )
@@ -369,13 +410,17 @@ class UMCCSensorBus:
             [{"role": "system", "content": sys_final}, {"role": "user", "content": user_final}],
             tokenize=False, add_generation_prompt=True,
         )
-        final_answer = generate_with_plugin(self.llm, self.tokenizer, p_final, None, "none", None, self.dtype, max_new_tokens=180)
+        raw_final = generate_with_plugin(self.llm, self.tokenizer, p_final, None, "none", None, self.dtype, max_new_tokens=180)
+        # Prioritize UUIDs for strict post-generation verification
+        uuid_keys = [k for k in exact_keys if len(k) == 36 and k.count("-") == 4]
+        final_answer, key_verification = verify_and_guard_exact_keys(raw_final, uuid_keys if uuid_keys else exact_keys)
         synth_ms = (time.perf_counter() - t_s0) * 1000.0
 
         return {
             "mode": mode,
             "attached_sensors": avail,
             "exact_keys_guarded": exact_keys,
+            "exact_key_verification": key_verification,
             "probe_plan": probe_plan,
             "materialized_facts": materialized_facts,
             "final_answer": final_answer,
